@@ -1,0 +1,938 @@
+---
+alwaysApply: true
+---
+
+# 支払い照合アプリ Python基本ルール
+
+> **目的**: Pythonコード全般に適用される基本的なルールとベストプラクティス  
+> **対象**: Python 3.9+  
+> **参照**: [コーディング規約](mdc:conventions.mdc), [プロジェクト設計書](mdc:project.mdc)
+
+---
+
+## 1. Pythonバージョンと基本構文
+
+### バージョン要件
+- **Python 3.9以上**を使用
+- 型ヒント、f-string、dataclass等の機能を活用
+
+```python
+# ✅ Good: Python 3.9+ の機能を使用
+from typing import Annotated
+from dataclasses import dataclass
+
+@dataclass
+class PaymentData:
+    payment_id: str
+    amount: Decimal
+    payment_date: date
+
+# ❌ Bad: 古いPython構文
+class PaymentData:
+    def __init__(self, payment_id, amount, payment_date):
+        self.payment_id = payment_id
+        self.amount = amount
+        self.payment_date = payment_date
+```
+
+### 基本構文ルール
+- インデント: **4スペース**（タブは使用しない）
+- 行の長さ: **88文字**（Black準拠）または **79文字**（PEP 8）
+- 文字列: **f-string**を優先（Python 3.6+）
+
+```python
+# ✅ Good: f-string使用
+customer_name = "Sample Corp"
+message = f"Processing payment for {customer_name}"
+
+# ❌ Bad: 古い文字列フォーマット
+message = "Processing payment for %s" % customer_name
+message = "Processing payment for {}".format(customer_name)
+```
+
+---
+
+## 2. 型ヒント
+
+### 基本原則
+- **すべての関数・メソッドに型ヒントを記述**
+- 戻り値の型も明示
+- 複雑な型は `typing` モジュールを使用
+
+```python
+# ✅ Good: 完全な型ヒント
+from typing import List, Optional, Dict, Tuple, Union
+from decimal import Decimal
+from datetime import date, datetime
+
+def calculate_total(
+    payments: List[Payment],
+    include_excluded: bool = False
+) -> Decimal:
+    """Calculate total payment amount."""
+    pass
+
+def find_customer(
+    customer_id: Optional[str],
+    customer_number: Optional[str] = None
+) -> Optional[Customer]:
+    """Find customer by ID or number."""
+    pass
+
+# ❌ Bad: 型ヒントなし
+def calculate_total(payments, include_excluded=False):
+    pass
+```
+
+### 型エイリアス
+- 複雑な型は型エイリアスで定義
+
+```python
+# ✅ Good: 型エイリアスを使用
+from typing import Dict, List, TypedDict
+
+PaymentDict = Dict[str, Union[str, Decimal, date]]
+AllocationList = List[Allocation]
+
+class PaymentInput(TypedDict):
+    payment_id: str
+    amount: str  # JSONから来る場合は文字列
+    payment_date: str  # ISO形式の日付文字列
+
+# ❌ Bad: 長い型定義を繰り返し記述
+def process_payments(payments: Dict[str, Union[str, Decimal, date]]) -> List[Dict[str, Union[str, Decimal, date]]]:
+    pass
+```
+
+### ジェネリクス
+- コレクション型にはジェネリクスを使用
+
+```python
+# ✅ Good: ジェネリクスを使用
+from typing import List, Dict, Set
+
+def get_payment_ids(payments: List[Payment]) -> Set[str]:
+    """Extract unique payment IDs."""
+    return {p.payment_id for p in payments}
+
+def group_by_customer(payments: List[Payment]) -> Dict[str, List[Payment]]:
+    """Group payments by customer."""
+    pass
+
+# ❌ Bad: ジェネリクスなし
+def get_payment_ids(payments):
+    pass
+```
+
+---
+
+## 3. データ型の扱い
+
+### Decimal型（金額計算）
+
+#### 基本原則
+- **金額・通貨の計算には必ずDecimal型を使用**
+- float型は使用しない（浮動小数点誤差のため）
+
+```python
+# ✅ Good: Decimal型を使用
+from decimal import Decimal, ROUND_HALF_UP
+
+payment_amount = Decimal('1234.56')
+invoice_amount = Decimal('1000.00')
+tolerance = Decimal('0.01')
+
+# 計算
+total = payment_amount + invoice_amount
+remaining = payment_amount - invoice_amount
+
+# 比較
+if abs(payment_amount - invoice_amount) <= tolerance:
+    # 一致とみなす
+    pass
+
+# 四捨五入
+rounded = payment_amount.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+# ❌ Bad: float型を使用
+payment_amount = 1234.56
+invoice_amount = 1000.00
+total = payment_amount + invoice_amount  # 浮動小数点誤差の可能性
+```
+
+#### Decimalの初期化
+- 文字列から初期化（精度を保つため）
+
+```python
+# ✅ Good: 文字列から初期化
+amount = Decimal('1234.56')
+amount = Decimal(str(float_value))  # floatから変換する場合
+
+# ❌ Bad: floatから直接初期化
+amount = Decimal(1234.56)  # 精度が失われる可能性
+```
+
+### 日付・時刻
+
+#### 基本原則
+- **datetime型を使用**（date型は日付のみの場合）
+- タイムゾーンを明示（UTC推奨）
+
+```python
+# ✅ Good: タイムゾーンを明示
+from datetime import datetime, date, timezone, timedelta
+
+# UTC時刻
+now = datetime.now(timezone.utc)
+payment_date = datetime(2024, 1, 15, 10, 30, 0, tzinfo=timezone.utc)
+
+# 日付のみ
+due_date = date(2024, 1, 15)
+
+# 日付の比較
+if due_date < date.today():
+    # 期限切れ
+    pass
+
+# 日付の計算
+next_month = due_date + timedelta(days=30)
+
+# ❌ Bad: タイムゾーンなし
+now = datetime.now()
+payment_date = datetime(2024, 1, 15, 10, 30, 0)
+```
+
+#### 日付文字列の変換
+- ISO形式を優先
+
+```python
+# ✅ Good: ISO形式を使用
+from datetime import datetime
+
+# 文字列から日付へ
+date_str = "2024-01-15"
+payment_date = datetime.fromisoformat(date_str)
+
+# 日付から文字列へ
+date_str = payment_date.isoformat()
+
+# ❌ Bad: 独自フォーマット
+date_str = "01/15/2024"
+payment_date = datetime.strptime(date_str, "%m/%d/%Y")
+```
+
+### 文字列処理
+
+#### 基本原則
+- **f-stringを優先**
+- 正規表現は `re` モジュールを使用
+- Unicode正規化は `unicodedata` を使用
+
+```python
+# ✅ Good: f-stringと正規表現
+import re
+import unicodedata
+
+def normalize_company_name(name: str) -> str:
+    """Normalize company name for matching."""
+    # Unicode正規化（NFKC: 互換文字を正規化）
+    normalized = unicodedata.normalize('NFKC', name)
+    
+    # 法人格の除去
+    legal_suffixes = ['株式会社', '(株)', 'Co., Ltd.', 'Inc.']
+    pattern = '|'.join(re.escape(suffix) for suffix in legal_suffixes)
+    normalized = re.sub(pattern, '', normalized, flags=re.IGNORECASE)
+    
+    # 空白の正規化
+    normalized = re.sub(r'\s+', ' ', normalized).strip()
+    
+    return normalized
+
+# ❌ Bad: 文字列連結と手動処理
+def normalize_company_name(name):
+    result = ""
+    for char in name:
+        if char != " ":
+            result += char
+    return result
+```
+
+#### 文字列の比較
+- 大文字小文字を無視する比較は `str.casefold()` を使用
+
+```python
+# ✅ Good: casefold()を使用
+def compare_names(name1: str, name2: str) -> bool:
+    """Compare company names case-insensitively."""
+    return name1.casefold() == name2.casefold()
+
+# ❌ Bad: lower()を使用（一部の言語で問題がある可能性）
+def compare_names(name1: str, name2: str) -> bool:
+    return name1.lower() == name2.lower()
+```
+
+### リスト・辞書・セット
+
+#### リスト内包表記
+- 簡潔で読みやすい場合はリスト内包表記を使用
+
+```python
+# ✅ Good: リスト内包表記
+payments = [p for p in all_payments if p.amount > Decimal('1000.00')]
+payment_ids = [p.payment_id for p in payments]
+amounts = [p.amount for p in payments if p.is_active]
+
+# ❌ Bad: ループで構築
+payments = []
+for p in all_payments:
+    if p.amount > Decimal('1000.00'):
+        payments.append(p)
+```
+
+#### 辞書の扱い
+- 辞書内包表記を活用
+- `dict.get()` でデフォルト値を指定
+
+```python
+# ✅ Good: 辞書内包表記とget()
+customer_totals = {
+    p.customer_id: p.amount 
+    for p in payments 
+    if p.customer_id
+}
+
+# デフォルト値付きアクセス
+total = customer_totals.get(customer_id, Decimal('0.00'))
+
+# ❌ Bad: キーエラーを無視
+total = customer_totals[customer_id]  # KeyErrorの可能性
+```
+
+#### セットの活用
+- 重複チェックや集合演算にセットを使用
+
+```python
+# ✅ Good: セットを使用
+payment_ids = {p.payment_id for p in payments}
+invoice_ids = {i.invoice_id for i in invoices}
+
+# 重複チェック
+if payment_id in payment_ids:
+    # 既に存在
+    pass
+
+# 集合演算
+matched_ids = payment_ids & invoice_ids
+unmatched_payment_ids = payment_ids - invoice_ids
+
+# ❌ Bad: リストで重複チェック
+if payment_id in [p.payment_id for p in payments]:
+    pass  # 効率が悪い
+```
+
+---
+
+## 4. エラーハンドリング
+
+### 例外処理の基本原則
+- **具体的な例外をキャッチ**
+- 汎用的な `except Exception` は避ける
+- 例外情報を適切にログに記録
+
+```python
+# ✅ Good: 具体的な例外をキャッチ
+from decimal import InvalidOperation
+from peewee import DoesNotExist
+
+def process_payment(payment_id: str) -> Payment:
+    """Process payment with error handling."""
+    try:
+        payment = Payment.get_by_id(payment_id)
+        return payment
+    except DoesNotExist:
+        logger.error(f"Payment not found: {payment_id}")
+        raise ValueError(f"Payment {payment_id} does not exist")
+    except InvalidOperation as e:
+        logger.error(f"Invalid decimal operation: {e}")
+        raise ValueError(f"Invalid amount calculation: {e}")
+
+# ❌ Bad: 汎用的な例外
+def process_payment(payment_id: str) -> Payment:
+    try:
+        payment = Payment.get_by_id(payment_id)
+        return payment
+    except Exception as e:
+        # 何が起きたか分からない
+        pass
+```
+
+### カスタム例外
+- ビジネスロジック用のカスタム例外を定義
+
+```python
+# ✅ Good: カスタム例外
+class ValidationError(Exception):
+    """Raised when data validation fails."""
+    def __init__(self, message: str, field: Optional[str] = None):
+        self.message = message
+        self.field = field
+        super().__init__(self.message)
+
+class MatchingError(Exception):
+    """Raised when matching process fails."""
+    pass
+
+def validate_payment(payment: Payment) -> None:
+    """Validate payment data."""
+    if payment.amount <= Decimal('0'):
+        raise ValidationError(
+            "Payment amount must be greater than 0",
+            field="amount"
+        )
+    if not payment.customer_id:
+        raise ValidationError(
+            "Customer ID is required",
+            field="customer_id"
+        )
+
+# ❌ Bad: 汎用的な例外
+def validate_payment(payment: Payment) -> None:
+    if payment.amount <= Decimal('0'):
+        raise Exception("Error")
+```
+
+### コンテキストマネージャー
+- リソース管理にコンテキストマネージャーを使用
+
+```python
+# ✅ Good: コンテキストマネージャー
+from contextlib import contextmanager
+from peewee import Database
+
+@contextmanager
+def transaction(db: Database):
+    """Database transaction context manager."""
+    db.begin()
+    try:
+        yield
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+# 使用例
+with transaction(database):
+    payment = Payment.create(**payment_data)
+    allocation = Allocation.create(**allocation_data)
+
+# ❌ Bad: 手動でトランザクション管理
+db.begin()
+try:
+    payment = Payment.create(**payment_data)
+    allocation = Allocation.create(**allocation_data)
+    db.commit()
+except Exception:
+    db.rollback()
+    raise
+```
+
+---
+
+## 5. 関数・クラスの定義
+
+### 関数定義
+
+#### 基本原則
+- 関数は単一責任の原則に従う
+- デフォルト引数は不変オブジェクトを使用
+
+```python
+# ✅ Good: 単一責任、デフォルト引数は不変
+from typing import List, Optional
+from decimal import Decimal
+
+def calculate_allocation(
+    payment_amount: Decimal,
+    invoices: List[Invoice],
+    tolerance: Decimal = Decimal('0.01')
+) -> List[Allocation]:
+    """
+    Calculate payment allocation to invoices using FIFO.
+    
+    Args:
+        payment_amount: Total payment amount
+        invoices: List of invoices sorted by due date
+        tolerance: Amount tolerance for matching
+        
+    Returns:
+        List of allocations
+    """
+    allocations = []
+    remaining = payment_amount
+    
+    for invoice in invoices:
+        if remaining <= tolerance:
+            break
+        
+        allocated = min(remaining, invoice.amount)
+        allocations.append(Allocation(
+            invoice_id=invoice.invoice_id,
+            amount=allocated
+        ))
+        remaining -= allocated
+    
+    return allocations
+
+# ❌ Bad: 複数の責任、可変オブジェクトをデフォルト引数に
+def process_payment(payment, invoices, tolerance=0.01, results=[]):
+    # results=[] は危険（可変オブジェクト）
+    # 複数の処理を1つの関数で実行
+    pass
+```
+
+#### デコレータ
+- 再利用可能なロジックはデコレータで実装
+
+```python
+# ✅ Good: デコレータを使用
+from functools import wraps
+from typing import Callable, Any
+import time
+
+def log_execution_time(func: Callable) -> Callable:
+    """Log function execution time."""
+    @wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        start_time = time.time()
+        try:
+            result = func(*args, **kwargs)
+            return result
+        finally:
+            elapsed = time.time() - start_time
+            logger.info(f"{func.__name__} took {elapsed:.2f} seconds")
+    return wrapper
+
+@log_execution_time
+def run_matching(payments: List[Payment], invoices: List[Invoice]) -> MatchResult:
+    """Run matching process."""
+    pass
+
+# ❌ Bad: ログ処理を各関数に記述
+def run_matching(payments: List[Payment], invoices: List[Invoice]) -> MatchResult:
+    start_time = time.time()
+    # ... matching logic ...
+    elapsed = time.time() - start_time
+    logger.info(f"run_matching took {elapsed:.2f} seconds")
+```
+
+### クラス定義
+
+#### 基本原則
+- クラスは単一責任の原則に従う
+- プロパティを使用して計算済み値を提供
+
+```python
+# ✅ Good: プロパティと単一責任
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import List
+
+@dataclass
+class Payment:
+    """Payment model."""
+    payment_id: str
+    amount: Decimal
+    customer_id: str
+    
+    @property
+    def is_positive(self) -> bool:
+        """Check if payment amount is positive."""
+        return self.amount > Decimal('0')
+    
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert to dictionary."""
+        return {
+            'payment_id': self.payment_id,
+            'amount': str(self.amount),
+            'customer_id': self.customer_id
+        }
+
+class MatchingService:
+    """Service for matching payments to invoices."""
+    
+    def __init__(self, tolerance: Decimal = Decimal('0.01')):
+        self.tolerance = tolerance
+    
+    def run_matching(
+        self,
+        payments: List[Payment],
+        invoices: List[Invoice]
+    ) -> MatchResult:
+        """Run matching process."""
+        pass
+
+# ❌ Bad: 複数の責任を持つクラス
+class PaymentProcessor:
+    # 支払い処理、照合、エクスポートをすべて含む
+    def process_payment(self): pass
+    def match_payments(self): pass
+    def export_results(self): pass
+```
+
+---
+
+## 6. ジェネレータとイテレータ
+
+### ジェネレータ
+- 大量データの処理にはジェネレータを使用
+
+```python
+# ✅ Good: ジェネレータを使用
+def read_payments_from_file(file_path: str) -> Iterator[Payment]:
+    """Read payments from file using generator."""
+    with open(file_path, 'r') as f:
+        for line in f:
+            data = parse_line(line)
+            yield Payment(**data)
+
+# 使用例
+for payment in read_payments_from_file('payments.csv'):
+    process_payment(payment)
+
+# ❌ Bad: すべてをメモリに読み込む
+def read_payments_from_file(file_path: str) -> List[Payment]:
+    payments = []
+    with open(file_path, 'r') as f:
+        for line in f:
+            data = parse_line(line)
+            payments.append(Payment(**data))
+    return payments  # 大量データの場合、メモリ不足の可能性
+```
+
+---
+
+## 7. 支払い照合アプリ特有のルール
+
+### 金額計算
+
+#### FIFO充当ロジック
+```python
+# ✅ Good: FIFO充当の実装例
+from decimal import Decimal
+from typing import List
+from datetime import date
+
+def allocate_payment_fifo(
+    payment: Payment,
+    invoices: List[Invoice],
+    tolerance: Decimal = Decimal('0.01')
+) -> List[Allocation]:
+    """
+    Allocate payment to invoices using FIFO (First-In-First-Out).
+    
+    Invoices are sorted by due_date (oldest first).
+    """
+    # 期限の古い順にソート
+    sorted_invoices = sorted(invoices, key=lambda x: x.due_date)
+    
+    allocations = []
+    remaining = payment.amount
+    
+    for invoice in sorted_invoices:
+        if remaining <= tolerance:
+            break
+        
+        # 充当額を計算（請求書残額と支払い残額の小さい方）
+        allocated = min(remaining, invoice.outstanding_amount)
+        
+        if allocated > tolerance:
+            allocations.append(Allocation(
+                payment_id=payment.payment_id,
+                invoice_id=invoice.invoice_id,
+                applied_amount=allocated,
+                allocation_order=len(allocations) + 1
+            ))
+            remaining -= allocated
+    
+    return allocations
+```
+
+### 名義正規化
+
+#### 正規化ロジック
+```python
+# ✅ Good: 名義正規化の実装
+import re
+import unicodedata
+from typing import List
+
+def normalize_company_name(
+    name: str,
+    legal_suffixes: List[str]
+) -> str:
+    """
+    Normalize company name by removing legal suffixes.
+    
+    Args:
+        name: Original company name
+        legal_suffixes: List of legal suffix patterns to remove
+        
+    Returns:
+        Normalized company name
+    """
+    # Unicode正規化（全角半角の統一）
+    normalized = unicodedata.normalize('NFKC', name)
+    
+    # 法人格の除去
+    for suffix in legal_suffixes:
+        # 大文字小文字を無視して除去
+        pattern = re.escape(suffix)
+        normalized = re.sub(
+            pattern,
+            '',
+            normalized,
+            flags=re.IGNORECASE
+        )
+    
+    # 空白の正規化
+    normalized = re.sub(r'\s+', ' ', normalized).strip()
+    
+    return normalized
+```
+
+### データ検証
+
+#### バリデーション関数
+```python
+# ✅ Good: データ検証
+from decimal import Decimal, InvalidOperation
+from datetime import datetime
+from typing import List, Optional
+
+class ValidationError(Exception):
+    """Validation error."""
+    def __init__(self, message: str, field: Optional[str] = None):
+        self.message = message
+        self.field = field
+        super().__init__(self.message)
+
+def validate_payment_amount(amount: str) -> Decimal:
+    """Validate and convert payment amount."""
+    try:
+        decimal_amount = Decimal(amount)
+        if decimal_amount <= Decimal('0'):
+            raise ValidationError(
+                "Payment amount must be greater than 0",
+                field="amount"
+            )
+        return decimal_amount
+    except (InvalidOperation, ValueError) as e:
+        raise ValidationError(
+            f"Invalid amount format: {amount}",
+            field="amount"
+        ) from e
+
+def validate_date(date_str: str) -> datetime:
+    """Validate and convert date string."""
+    try:
+        return datetime.fromisoformat(date_str)
+    except ValueError as e:
+        raise ValidationError(
+            f"Invalid date format: {date_str}. Expected ISO format (YYYY-MM-DD)",
+            field="date"
+        ) from e
+```
+
+---
+
+## 8. パフォーマンス最適化
+
+### データベースクエリ
+- N+1問題を避ける（`prefetch()` を使用）
+
+```python
+# ✅ Good: prefetch()を使用
+from peewee import prefetch
+
+# 顧客とその支払いを一度に取得
+customers = Customer.select()
+payments = Payment.select().where(Payment.customer_id.in_(
+    [c.customer_id for c in customers]
+))
+customers_with_payments = prefetch(customers, payments)
+
+# ❌ Bad: N+1問題
+customers = Customer.select()
+for customer in customers:
+    payments = Payment.select().where(Payment.customer_id == customer.customer_id)
+    # 各顧客ごとにクエリが実行される
+```
+
+### バッチ処理
+- 大量データはバッチで処理
+
+```python
+# ✅ Good: バッチ処理
+from typing import Iterator, List
+
+def process_payments_in_batches(
+    payments: List[Payment],
+    batch_size: int = 100
+) -> Iterator[List[Allocation]]:
+    """Process payments in batches."""
+    for i in range(0, len(payments), batch_size):
+        batch = payments[i:i + batch_size]
+        allocations = []
+        for payment in batch:
+            allocations.extend(allocate_payment(payment, invoices))
+        yield allocations
+
+# 使用例
+for batch_allocations in process_payments_in_batches(payments, batch_size=100):
+    Allocation.bulk_create(batch_allocations)
+
+# ❌ Bad: すべてを一度に処理
+allocations = []
+for payment in payments:  # 大量データの場合、メモリ不足
+    allocations.extend(allocate_payment(payment, invoices))
+Allocation.bulk_create(allocations)
+```
+
+---
+
+## 9. ログ記録
+
+### ログの基本原則
+- 適切なログレベルを使用
+- 構造化ログを推奨
+
+```python
+# ✅ Good: 構造化ログ
+import logging
+from typing import Dict, Any
+
+logger = logging.getLogger(__name__)
+
+def process_payment(payment: Payment) -> None:
+    """Process payment with logging."""
+    logger.info(
+        "Processing payment",
+        extra={
+            'payment_id': payment.payment_id,
+            'amount': str(payment.amount),
+            'customer_id': payment.customer_id
+        }
+    )
+    
+    try:
+        # 処理
+        logger.info("Payment processed successfully", extra={'payment_id': payment.payment_id})
+    except Exception as e:
+        logger.error(
+            "Payment processing failed",
+            extra={'payment_id': payment.payment_id, 'error': str(e)},
+            exc_info=True
+        )
+        raise
+
+# ❌ Bad: 文字列連結でログ
+def process_payment(payment: Payment) -> None:
+    logger.info(f"Processing payment {payment.payment_id} with amount {payment.amount}")
+```
+
+---
+
+## 10. テスト
+
+### テストの基本原則
+- テストは独立して実行可能
+- モックを使用して外部依存を排除
+
+```python
+# ✅ Good: pytestとモックを使用
+import pytest
+from unittest.mock import Mock, patch
+from decimal import Decimal
+
+@pytest.fixture
+def sample_payment():
+    """Create sample payment for testing."""
+    return Payment(
+        payment_id='PAY001',
+        amount=Decimal('1000.00'),
+        customer_id='CUST001'
+    )
+
+@pytest.fixture
+def sample_invoices():
+    """Create sample invoices for testing."""
+    return [
+        Invoice(invoice_id='INV001', amount=Decimal('500.00'), due_date=date(2024, 1, 1)),
+        Invoice(invoice_id='INV002', amount=Decimal('600.00'), due_date=date(2024, 1, 15)),
+    ]
+
+def test_fifo_allocation(sample_payment, sample_invoices):
+    """Test FIFO allocation logic."""
+    allocations = allocate_payment_fifo(sample_payment, sample_invoices)
+    
+    assert len(allocations) == 2
+    assert allocations[0].invoice_id == 'INV001'  # 古い請求書が先
+    assert allocations[0].applied_amount == Decimal('500.00')
+    assert allocations[1].applied_amount == Decimal('500.00')
+
+@patch('app.services.matching_service.logger')
+def test_matching_with_logging(mock_logger, sample_payment, sample_invoices):
+    """Test matching process with logging."""
+    result = run_matching([sample_payment], sample_invoices)
+    mock_logger.info.assert_called()
+```
+
+---
+
+## 11. その他のベストプラクティス
+
+### 環境変数
+- 設定値は環境変数から読み込む
+
+```python
+# ✅ Good: 環境変数を使用
+import os
+from typing import Optional
+
+DATABASE_URL = os.getenv('DATABASE_URL', 'sqlite:///payment_reconciliation.db')
+MAX_FILE_SIZE = int(os.getenv('MAX_FILE_SIZE', '10485760'))  # 10MB
+DEFAULT_TOLERANCE = Decimal(os.getenv('DEFAULT_TOLERANCE', '0.01'))
+
+# ❌ Bad: ハードコード
+DATABASE_URL = 'sqlite:///payment_reconciliation.db'
+MAX_FILE_SIZE = 10485760
+DEFAULT_TOLERANCE = Decimal('0.01')
+```
+
+### 定数の定義
+- マジックナンバーは定数として定義
+
+```python
+# ✅ Good: 定数を定義
+DEFAULT_DUE_DATE_THRESHOLD_MONTHS = 2
+MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10MB
+REQUIRED_PAYMENT_COLUMNS = ['Payment ID', 'Amount', 'Payment Date', 'Payer Name']
+
+def filter_old_invoices(invoices: List[Invoice]) -> List[Invoice]:
+    """Filter invoices older than threshold."""
+    threshold_date = date.today() - timedelta(days=30 * DEFAULT_DUE_DATE_THRESHOLD_MONTHS)
+    return [i for i in invoices if i.due_date >= threshold_date]
+
+# ❌ Bad: マジックナンバー
+def filter_old_invoices(invoices: List[Invoice]) -> List[Invoice]:
+    threshold_date = date.today() - timedelta(days=60)  # 2ヶ月が分からない
+    return [i for i in invoices if i.due_date >= threshold_date]
+```
+
+---
+
+## 関連ドキュメント
+
+- [コーディング規約](mdc:conventions.mdc)
+- [プロジェクト設計書](mdc:project.mdc)
+- [データベース設計書](mdc:database_design.md)

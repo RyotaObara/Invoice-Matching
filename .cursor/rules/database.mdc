@@ -1,0 +1,709 @@
+---
+alwaysApply: false
+---
+
+# 支払い照合アプリ データベース設計（PeeWee ORM）
+
+> **ORM**: PeeWee  
+> **DBMS**: SQLite（開発環境）  
+> **参照**: [database_design.md](mdc:database_design.md)
+
+---
+
+## データベース設定
+
+```python
+from peewee import *
+import uuid
+from datetime import datetime
+
+# SQLiteデータベース接続
+database = SqliteDatabase('payment_reconciliation.db')
+
+class BaseModel(Model):
+    class Meta:
+        database = database
+```
+
+---
+
+## ER図
+
+参照: [er_diagram.md](mdc:er_diagram.md)
+
+---
+
+## テーブル一覧
+
+### マスタデータ（9テーブル）
+
+1. Customer（顧客マスタ）
+2. NormalizationRule（正規化ルール）
+3. MatchingRule（照合ルール）
+4. DueDateFilterSetting（期限フィルタ設定）
+5. AppUser（ユーザー）
+6. Role（ロール）
+7. SystemSetting（システム設定）
+8. UserRoles（ユーザー・ロール中間テーブル）
+9. UserFollows（ユーザー・フォロー関係中間テーブル）
+
+### トランザクションデータ（8テーブル）
+
+1. Payment（支払い・入金データ）
+2. Invoice（請求書）
+3. MatchResult（照合結果ヘッダ）
+4. Allocation（充当明細）
+5. ExceptionItem（例外・未一致/部分一致レコード）
+6. ExclusionRecord（除外情報）
+7. ManualAdjustment（手動補正履歴）
+8. AuditLog（監査ログ）
+
+---
+
+## マスタデータモデル
+
+### Customer（顧客マスタ）
+
+```python
+class Customer(BaseModel):
+    customer_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    customer_number = CharField(unique=True, max_length=50)
+    name_full = CharField(max_length=200)
+    name_short = CharField(max_length=100, null=True)
+    legal_form = CharField(max_length=50, null=True)
+    normalized_name = CharField(max_length=200, index=True)
+    country = CharField(max_length=2, null=True)
+    currency = CharField(max_length=3, default='JPY')
+    created_at = DateTimeField(default=datetime.now)
+    updated_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'customer'
+        indexes = (
+            (('customer_number',), True),  # UNIQUE
+            (('normalized_name',), False),
+            (('created_at',), False),
+        )
+```
+
+### NormalizationRule（正規化ルール）
+
+```python
+class NormalizationRule(BaseModel):
+    normalization_rule_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    name = CharField(unique=True, max_length=100)
+    description = TextField(null=True)
+    legal_suffix_patterns = TextField(default='[]')  # JSON文字列として保存
+    replace_rules = TextField(default='[]')  # JSON文字列として保存
+    is_active = BooleanField(default=True)
+    effective_from = DateField(default=datetime.now().date)
+    effective_to = DateField(null=True)
+    created_at = DateTimeField(default=datetime.now)
+    updated_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'normalization_rule'
+        indexes = (
+            (('name',), True),  # UNIQUE
+            (('is_active', 'effective_from', 'effective_to'), False),
+        )
+```
+
+### MatchingRule（照合ルール）
+
+```python
+class MatchingRule(BaseModel):
+    matching_rule_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    normalization_rule = ForeignKeyField(NormalizationRule, backref='matching_rules', null=True, on_delete='SET NULL')
+    name = CharField(unique=True, max_length=100)
+    description = TextField(null=True)
+    key_priority = CharField(max_length=200, default='CustomerNumber, NormalizedName, RefNo')
+    enable_fifo = BooleanField(default=True)
+    amount_tolerance = DecimalField(max_digits=10, decimal_places=2, default=0.00)
+    rounding_rule = CharField(max_length=20, default='ROUND', constraints=[Check('rounding_rule IN ("ROUND", "FLOOR", "CEIL")')])
+    allow_one_to_many = BooleanField(default=True)
+    is_active = BooleanField(default=True)
+    effective_from = DateField(default=datetime.now().date)
+    effective_to = DateField(null=True)
+    created_at = DateTimeField(default=datetime.now)
+    updated_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'matching_rule'
+        indexes = (
+            (('name',), True),  # UNIQUE
+            (('normalization_rule',), False),
+            (('is_active', 'effective_from'), False),
+        )
+```
+
+### DueDateFilterSetting（期限フィルタ設定）
+
+```python
+class DueDateFilterSetting(BaseModel):
+    due_date_filter_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    name = CharField(unique=True, max_length=100)
+    description = TextField(null=True)
+    months_threshold = IntegerField(default=2)
+    editable_on_ui = BooleanField(default=True)
+    is_active = BooleanField(default=True)
+    effective_from = DateField(default=datetime.now().date)
+    effective_to = DateField(null=True)
+    created_at = DateTimeField(default=datetime.now)
+    updated_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'due_date_filter_setting'
+        indexes = (
+            (('name',), True),  # UNIQUE
+            (('is_active',), False),
+        )
+```
+
+### AppUser（ユーザー）
+
+```python
+class AppUser(BaseModel):
+    user_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    email = CharField(unique=True, max_length=255)
+    display_name = CharField(max_length=100)
+    locale = CharField(max_length=10, default='en')
+    is_active = BooleanField(default=True)
+    created_at = DateTimeField(default=datetime.now)
+    updated_at = DateTimeField(default=datetime.now, auto_now=True)
+
+    class Meta:
+        table_name = 'app_user'
+        indexes = (
+            (('email',), True),  # UNIQUE
+            (('is_active',), False),
+        )
+    
+    def follow(self, user_to_follow):
+        """他のユーザーをフォローする"""
+        if self == user_to_follow:
+            raise ValueError("Cannot follow yourself")
+        if not self.is_following(user_to_follow):
+            UserFollows.create(
+                follower=self,
+                following=user_to_follow
+            )
+    
+    def unfollow(self, user_to_unfollow):
+        """フォローを解除する"""
+        try:
+            follow_relation = UserFollows.get(
+                UserFollows.follower == self,
+                UserFollows.following == user_to_unfollow
+            )
+            follow_relation.delete_instance()
+        except UserFollows.DoesNotExist:
+            pass  # 既にフォローしていない場合は何もしない
+    
+    def is_following(self, user):
+        """指定されたユーザーをフォローしているか確認"""
+        return UserFollows.select().where(
+            UserFollows.follower == self,
+            UserFollows.following == user
+        ).exists()
+    
+    def get_followers(self):
+        """このユーザーをフォローしているユーザー一覧を取得"""
+        return AppUser.select().join(
+            UserFollows, on=(UserFollows.follower == AppUser.user_id)
+        ).where(UserFollows.following == self)
+    
+    def get_following(self):
+        """このユーザーがフォローしているユーザー一覧を取得"""
+        return AppUser.select().join(
+            UserFollows, on=(UserFollows.following == AppUser.user_id)
+        ).where(UserFollows.follower == self)
+    
+    def get_followers_count(self):
+        """フォロワー数を取得"""
+        return UserFollows.select().where(UserFollows.following == self).count()
+    
+    def get_following_count(self):
+        """フォロー数を取得"""
+        return UserFollows.select().where(UserFollows.follower == self).count()
+```
+
+### Role（ロール）
+
+```python
+class Role(BaseModel):
+    role_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    code = CharField(unique=True, max_length=50)
+    name = CharField(max_length=100)
+    description = TextField(null=True)
+    created_at = DateTimeField(default=datetime.now)
+    updated_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'role'
+        indexes = (
+            (('code',), True),  # UNIQUE
+        )
+```
+
+### SystemSetting（システム設定）
+
+```python
+class SystemSetting(BaseModel):
+    system_setting_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    default_locale = CharField(max_length=10, default='en')
+    supported_browsers = CharField(max_length=200, null=True)
+    default_due_months = IntegerField(default=2)
+    security_policy_note = TextField(null=True)
+    created_at = DateTimeField(default=datetime.now)
+    updated_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'system_setting'
+        # システム全体で1レコードのみ（アプリケーション層で制御）
+```
+
+### UserRoles（ユーザー・ロール中間テーブル）
+
+```python
+class UserRoles(BaseModel):
+    user = ForeignKeyField(AppUser, backref='user_roles', on_delete='CASCADE')
+    role = ForeignKeyField(Role, backref='user_roles', on_delete='RESTRICT')
+    assigned_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'user_roles'
+        primary_key = CompositeKey('user', 'role')
+        indexes = (
+            (('user',), False),
+            (('role',), False),
+        )
+```
+
+### UserFollows（ユーザー・フォロー関係中間テーブル）
+
+```python
+class UserFollows(BaseModel):
+    follower = ForeignKeyField(AppUser, backref='following_relations', on_delete='CASCADE')
+    following = ForeignKeyField(AppUser, backref='follower_relations', on_delete='CASCADE')
+    created_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'user_follows'
+        primary_key = CompositeKey('follower', 'following')
+        indexes = (
+            (('follower',), False),
+            (('following',), False),
+            (('follower', 'following'), True),  # UNIQUE: 同じユーザーを重複フォローできない
+        )
+```
+
+---
+
+## トランザクションデータモデル
+
+### Payment（支払い・入金データ）
+
+```python
+class Payment(BaseModel):
+    payment_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    customer = ForeignKeyField(Customer, backref='payments', null=True, on_delete='SET NULL')
+    payment_date = DateField()
+    amount = DecimalField(max_digits=15, decimal_places=2)
+    currency = CharField(max_length=3, default='JPY')
+    payer_name = CharField(max_length=200)
+    normalized_payer_name = CharField(max_length=200, index=True)
+    reference_number = CharField(max_length=100, null=True)
+    source_file_name = CharField(max_length=255, null=True)
+    status = CharField(max_length=20, default='raw', constraints=[Check('status IN ("raw", "processed", "matched", "exception")')])
+    created_at = DateTimeField(default=datetime.now)
+    updated_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'payment'
+        indexes = (
+            (('customer',), False),
+            (('normalized_payer_name',), False),
+            (('payment_date',), False),
+            (('status',), False),
+            (('customer', 'payment_date'), False),
+            (('status', 'payment_date'), False),
+        )
+```
+
+### Invoice（請求書）
+
+```python
+class Invoice(BaseModel):
+    invoice_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    invoice_no = CharField(unique=True, max_length=100)
+    customer = ForeignKeyField(Customer, backref='invoices', on_delete='RESTRICT')
+    invoice_date = DateField()
+    due_date = DateField(index=True)
+    amount = DecimalField(max_digits=15, decimal_places=2)
+    currency = CharField(max_length=3, default='JPY')
+    status = CharField(max_length=20, default='open', constraints=[Check('status IN ("open", "paid", "partial", "overdue", "excluded")')])
+    created_at = DateTimeField(default=datetime.now)
+    updated_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'invoice'
+        indexes = (
+            (('invoice_no',), True),  # UNIQUE
+            (('customer',), False),
+            (('due_date',), False),
+            (('status',), False),
+            (('customer', 'due_date'), False),
+            (('status', 'due_date'), False),
+        )
+```
+
+### MatchResult（照合結果ヘッダ）
+
+```python
+class MatchResult(BaseModel):
+    match_result_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    matching_rule = ForeignKeyField(MatchingRule, backref='match_results', on_delete='RESTRICT')
+    due_date_filter = ForeignKeyField(DueDateFilterSetting, backref='match_results', on_delete='RESTRICT')
+    executed_by_user = ForeignKeyField(AppUser, backref='match_results', on_delete='RESTRICT')
+    executed_at = DateTimeField(default=datetime.now, index=True)
+    payments_count = IntegerField(default=0)
+    invoices_count = IntegerField(default=0)
+    total_payment_amount = DecimalField(max_digits=15, decimal_places=2, default=0.00)
+    total_invoice_amount = DecimalField(max_digits=15, decimal_places=2, default=0.00)
+    status = CharField(max_length=20, default='pending', constraints=[Check('status IN ("pending", "running", "success", "failed", "partial")')])
+    notes = TextField(null=True)
+
+    class Meta:
+        table_name = 'match_result'
+        indexes = (
+            (('executed_by_user',), False),
+            (('executed_at',), False),
+            (('status',), False),
+            (('matching_rule',), False),
+            (('due_date_filter',), False),
+            (('executed_by_user', 'executed_at'), False),
+            (('status', 'executed_at'), False),
+        )
+```
+
+### Allocation（充当明細）
+
+```python
+class Allocation(BaseModel):
+    allocation_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    match_result = ForeignKeyField(MatchResult, backref='allocations', on_delete='CASCADE')
+    payment = ForeignKeyField(Payment, backref='allocations', on_delete='RESTRICT')
+    invoice = ForeignKeyField(Invoice, backref='allocations', on_delete='RESTRICT')
+    allocation_order = IntegerField()
+    applied_amount = DecimalField(max_digits=15, decimal_places=2)
+    payment_remaining_after = DecimalField(max_digits=15, decimal_places=2, default=0.00)
+    invoice_remaining_after = DecimalField(max_digits=15, decimal_places=2, default=0.00)
+    status = CharField(max_length=20, default='matched', constraints=[Check('status IN ("matched", "partial")')])
+    created_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'allocation'
+        indexes = (
+            (('match_result',), False),
+            (('payment',), False),
+            (('invoice',), False),
+            (('status',), False),
+            (('match_result', 'allocation_order'), False),
+            (('payment', 'invoice'), False),
+        )
+```
+
+### ExceptionItem（例外・未一致/部分一致レコード）
+
+```python
+class ExceptionItem(BaseModel):
+    exception_item_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    match_result = ForeignKeyField(MatchResult, backref='exception_items', on_delete='CASCADE')
+    payment = ForeignKeyField(Payment, backref='exception_items', null=True, on_delete='SET NULL')
+    invoice = ForeignKeyField(Invoice, backref='exception_items', null=True, on_delete='SET NULL')
+    exception_type = CharField(max_length=20, constraints=[Check('exception_type IN ("Unmatched", "Partial", "Excluded", "OverUnder")')])
+    reason_code = CharField(max_length=50)
+    reason_message = CharField(max_length=500, null=True)
+    created_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'exception_item'
+        indexes = (
+            (('match_result',), False),
+            (('payment',), False),
+            (('invoice',), False),
+            (('exception_type',), False),
+            (('reason_code',), False),
+            (('exception_type', 'match_result'), False),
+        )
+```
+
+### ExclusionRecord（除外情報）
+
+```python
+class ExclusionRecord(BaseModel):
+    exclusion_record_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    invoice = ForeignKeyField(Invoice, backref='exclusion_records', on_delete='RESTRICT')
+    match_result = ForeignKeyField(MatchResult, backref='exclusion_records', on_delete='CASCADE')
+    rule_version = CharField(max_length=50, null=True)
+    reason_code = CharField(max_length=50)
+    reason_message = CharField(max_length=500, null=True)
+    excluded_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = 'exclusion_record'
+        indexes = (
+            (('invoice',), False),
+            (('match_result',), False),
+            (('reason_code',), False),
+        )
+```
+
+### ManualAdjustment（手動補正履歴）
+
+```python
+class ManualAdjustment(BaseModel):
+    manual_adjustment_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    match_result = ForeignKeyField(MatchResult, backref='manual_adjustments', on_delete='CASCADE')
+    payment = ForeignKeyField(Payment, backref='manual_adjustments', on_delete='RESTRICT')
+    invoice = ForeignKeyField(Invoice, backref='manual_adjustments', on_delete='RESTRICT')
+    user = ForeignKeyField(AppUser, backref='manual_adjustments', on_delete='SET NULL')
+    applied_amount_before = DecimalField(max_digits=15, decimal_places=2)
+    applied_amount_after = DecimalField(max_digits=15, decimal_places=2)
+    comment = TextField(null=True)
+    adjusted_at = DateTimeField(default=datetime.now, index=True)
+
+    class Meta:
+        table_name = 'manual_adjustment'
+        indexes = (
+            (('match_result',), False),
+            (('payment',), False),
+            (('invoice',), False),
+            (('user',), False),
+            (('adjusted_at',), False),
+            (('match_result', 'adjusted_at'), False),
+        )
+```
+
+### AuditLog（監査ログ）
+
+```python
+class AuditLog(BaseModel):
+    audit_log_id = CharField(primary_key=True, max_length=36, default=lambda: str(uuid.uuid4()))
+    user = ForeignKeyField(AppUser, backref='audit_logs', null=True, on_delete='SET NULL')
+    match_result = ForeignKeyField(MatchResult, backref='audit_logs', null=True, on_delete='SET NULL')
+    entity_type = CharField(max_length=50)
+    entity_id = CharField(max_length=36, null=True)
+    action = CharField(max_length=50, constraints=[Check('action IN ("CREATE", "UPDATE", "DELETE", "EXPORT", "RUN_MATCHING", "CLEAR_SESSION")')])
+    detail = TextField(null=True)  # JSON文字列として保存
+    created_at = DateTimeField(default=datetime.now, index=True)
+
+    class Meta:
+        table_name = 'audit_log'
+        indexes = (
+            (('user',), False),
+            (('match_result',), False),
+            (('entity_type', 'entity_id'), False),
+            (('action',), False),
+            (('created_at',), False),
+            (('user', 'created_at'), False),
+            (('action', 'created_at'), False),
+        )
+```
+
+---
+
+## データベース初期化
+
+```python
+def create_tables():
+    """全テーブルを作成"""
+    database.connect()
+    database.create_tables([
+        Customer,
+        NormalizationRule,
+        MatchingRule,
+        DueDateFilterSetting,
+        AppUser,
+        Role,
+        SystemSetting,
+        UserRoles,
+        UserFollows,
+        Payment,
+        Invoice,
+        MatchResult,
+        Allocation,
+        ExceptionItem,
+        ExclusionRecord,
+        ManualAdjustment,
+        AuditLog,
+    ])
+    database.close()
+
+def drop_tables():
+    """全テーブルを削除（開発環境用）"""
+    database.connect()
+    database.drop_tables([
+        Customer,
+        NormalizationRule,
+        MatchingRule,
+        DueDateFilterSetting,
+        AppUser,
+        Role,
+        SystemSetting,
+        UserRoles,
+        UserFollows,
+        Payment,
+        Invoice,
+        MatchResult,
+        Allocation,
+        ExceptionItem,
+        ExclusionRecord,
+        ManualAdjustment,
+        AuditLog,
+    ], cascade=True)
+    database.close()
+```
+
+---
+
+## 使用例
+
+```python
+# データベース初期化
+create_tables()
+
+# 顧客の作成
+customer = Customer.create(
+    customer_number='CUST001',
+    name_full='株式会社サンプル',
+    normalized_name='サンプル',
+    currency='JPY'
+)
+
+# 支払いの作成
+payment = Payment.create(
+    customer=customer,
+    payment_date=datetime.now().date(),
+    amount=10000.00,
+    payer_name='株式会社サンプル',
+    normalized_payer_name='サンプル',
+    status='raw'
+)
+
+# 請求書の作成
+invoice = Invoice.create(
+    invoice_no='INV001',
+    customer=customer,
+    invoice_date=datetime.now().date(),
+    due_date=datetime.now().date(),
+    amount=10000.00,
+    status='open'
+)
+
+# 照合結果の作成
+match_result = MatchResult.create(
+    matching_rule=MatchingRule.get(MatchingRule.name == 'Default Matching Rule'),
+    due_date_filter=DueDateFilterSetting.get(DueDateFilterSetting.name == 'Default Due Date Filter'),
+    executed_by_user=AppUser.get(AppUser.email == 'user@example.com'),
+    payments_count=1,
+    invoices_count=1,
+    total_payment_amount=10000.00,
+    total_invoice_amount=10000.00,
+    status='success'
+)
+
+# 充当明細の作成
+allocation = Allocation.create(
+    match_result=match_result,
+    payment=payment,
+    invoice=invoice,
+    allocation_order=1,
+    applied_amount=10000.00,
+    payment_remaining_after=0.00,
+    invoice_remaining_after=0.00,
+    status='matched'
+)
+
+# ユーザーフォロー機能の使用例
+user1 = AppUser.create(
+    email='user1@example.com',
+    display_name='User 1',
+    locale='en'
+)
+
+user2 = AppUser.create(
+    email='user2@example.com',
+    display_name='User 2',
+    locale='en'
+)
+
+# フォロー
+user1.follow(user2)
+
+# フォロー確認
+if user1.is_following(user2):
+    print(f"{user1.display_name} is following {user2.display_name}")
+
+# フォロワー一覧取得
+followers = user2.get_followers()
+for follower in followers:
+    print(f"Follower: {follower.display_name}")
+
+# フォロー中一覧取得
+following = user1.get_following()
+for followed_user in following:
+    print(f"Following: {followed_user.display_name}")
+
+# フォロワー数・フォロー数取得
+print(f"Followers count: {user2.get_followers_count()}")
+print(f"Following count: {user1.get_following_count()}")
+
+# フォロー解除
+user1.unfollow(user2)
+```
+
+---
+
+## 注意事項
+
+### SQLite固有の制約
+
+- **CHECK制約**: SQLite 3.37.0以降でサポート（古いバージョンでは無視される可能性あり）
+- **JSON型**: SQLiteにはJSON型がないため、TEXT型でJSON文字列として保存
+- **TIMESTAMP**: SQLiteではTEXT型として保存（ISO 8601形式推奨）
+- **UUID**: SQLiteにはUUID型がないため、CHAR(36)として保存
+
+### データ型マッピング
+
+| 設計書の型 | SQLite | PeeWee |
+|---|---|---|
+| VARCHAR(36) / UUID | TEXT | CharField(max_length=36) |
+| VARCHAR(n) | TEXT | CharField(max_length=n) |
+| TEXT | TEXT | TextField() |
+| DECIMAL(15,2) | REAL | DecimalField(max_digits=15, decimal_places=2) |
+| INTEGER | INTEGER | IntegerField() |
+| BOOLEAN | INTEGER (0/1) | BooleanField() |
+| DATE | TEXT | DateField() |
+| TIMESTAMP | TEXT | DateTimeField() |
+| JSON | TEXT | TextField() |
+
+### 外部キー制約
+
+SQLiteでは外部キー制約はデフォルトで無効。有効にするには：
+
+```python
+database = SqliteDatabase('payment_reconciliation.db', pragmas={
+    'foreign_keys': 1,  # 外部キー制約を有効化
+})
+```
+
+---
+
+## 関連ドキュメント
+
+- [データベース設計書](mdc:database_design.md)
+- [ER図](mdc:er_design.md)
+- [リレーションシップ設計](mdc:relationships.md)
+- [エンティティ一覧](mdc:entities.md)
